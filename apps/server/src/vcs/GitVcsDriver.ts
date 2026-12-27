@@ -790,8 +790,10 @@ const hasStderrLine = (stderr: string, prefixes: ReadonlyArray<string>) =>
 /** Operation of the error raised when Git cannot say whether a cwd is a work tree. */
 export const WORK_TREE_PROBE_OPERATION = "GitVcsDriver.probeWorkTree";
 
-/** A capture with more new objects than this publishes them as one pack. */
+/** A capture with more small new objects than this publishes them as one pack. */
 const MAX_LOOSE_CHECKPOINT_OBJECTS = 64;
+/** Packing compresses an object again, which for a larger one takes longer than its disk flush. */
+const MAX_PACKED_CHECKPOINT_OBJECT_BYTES = 16 * 1024;
 const isFanout = (directory: string) => /^[0-9a-f]{2}$/.test(directory);
 const isLooseObject = (name: string) => /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(name);
 
@@ -1820,7 +1822,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
       const totalBytes = yield* Effect.gen(function* () {
         const directories = (yield* fileSystem.readDirectory(input.privateObjects)).filter(
-          (directory) => directory === "pack" || /^[0-9a-f]{2}$/.test(directory),
+          (directory) => directory === "pack" || isFanout(directory),
         );
         let bytes = 0;
         for (const directory of directories) {
@@ -2454,49 +2456,62 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
 
         // A disk flush per object takes seconds for thousands of files; a pack needs only a few.
-        const packLooseObjects = Effect.gen(function* () {
+        // Returns the objects it packed. The rest are published loose.
+        const packSmallObjects = Effect.gen(function* () {
           const fanouts = (yield* fileSystem.readDirectory(privateObjects)).filter(isFanout);
-          const objects = (yield* Effect.forEach(
+          const loose = (yield* Effect.forEach(
             fanouts,
             (fanout) =>
               Effect.map(fileSystem.readDirectory(path.join(privateObjects, fanout)), (names) =>
-                names.filter(isLooseObject).map((name) => `${fanout}${name}`),
+                names.filter(isLooseObject).map((name) => ({ fanout, name })),
               ),
             { concurrency: 16 },
           )).flat();
-          if (objects.length <= MAX_LOOSE_CHECKPOINT_OBJECTS) return false;
+          if (loose.length <= MAX_LOOSE_CHECKPOINT_OBJECTS) return new Set<string>();
+          const small = (yield* Effect.forEach(
+            loose,
+            ({ fanout, name }) =>
+              Effect.map(fileSystem.stat(path.join(privateObjects, fanout, name)), ({ size }) =>
+                Number(size) <= MAX_PACKED_CHECKPOINT_OBJECT_BYTES ? [`${fanout}${name}`] : [],
+              ),
+            { concurrency: 16 },
+          )).flat();
+          if (small.length <= MAX_LOOSE_CHECKPOINT_OBJECTS) return new Set<string>();
           const packs = path.join(privateObjects, "pack");
           yield* fileSystem.makeDirectory(packs, { recursive: true });
           yield* execute({
             operation,
             cwd: input.cwd,
             args: [...durableWrite, "pack-objects", "-q", "--window=0", path.join(packs, "pack")],
-            stdin: `${objects.join("\n")}\n`,
+            stdin: `${small.join("\n")}\n`,
             env: commitEnv,
           });
-          return true;
+          return new Set(small);
         }).pipe(
           Effect.catch((cause) =>
             Effect.logDebug("checkpoint objects stay loose", { cwd: input.cwd, cause }).pipe(
-              Effect.as(false),
+              Effect.as(new Set<string>()),
             ),
           ),
         );
 
         // Git writers have exited; bound publication by fanout directory.
-        const publishObjects = (flushAtPublish ? packLooseObjects : Effect.succeed(false)).pipe(
-          Effect.zipWith(fileSystem.readDirectory(privateObjects), (packed, directories) =>
-            directories.filter(
-              (directory) => directory === "pack" || (!packed && isFanout(directory)),
-            ),
-          ),
-          Effect.flatMap((directories) =>
+        const publishObjects = (
+          flushAtPublish ? packSmallObjects : Effect.succeed(new Set<string>())
+        ).pipe(
+          // Listed after packing, which can create the pack directory.
+          Effect.zip(fileSystem.readDirectory(privateObjects)),
+          Effect.flatMap(([packed, directories]) =>
             Effect.forEach(
-              directories,
+              directories.filter((directory) => directory === "pack" || isFanout(directory)),
               (directory) =>
                 Effect.gen(function* () {
                   const source = path.join(privateObjects, directory);
                   const destination = path.join(sharedObjects, directory);
+                  const names = (yield* fileSystem.readDirectory(source)).filter(
+                    (name) => !packed.has(`${directory}${name}`),
+                  );
+                  if (names.length === 0) return;
                   // Most fanouts already exist; avoid constructing an EEXIST error
                   // for each of them on every capture. mkdir still handles the race.
                   if (!(yield* fileSystem.exists(destination)))
@@ -2515,16 +2530,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                       ),
                       Effect.uninterruptible,
                     );
-                  const names = yield* fileSystem.readDirectory(source);
+                  const flushObject = (name: string) =>
+                    flushAtPublish
+                      ? Effect.scoped(
+                          Effect.flatMap(
+                            fileSystem.open(path.join(source, name), { flag: "r" }),
+                            (file) => file.sync,
+                          ),
+                        )
+                      : Effect.void;
                   // Per-object spans would swamp the capture span for large workspaces.
                   const linkObject = Effect.fnUntraced(function* (name: string) {
                     const from = path.join(source, name);
                     const to = path.join(destination, name);
-                    if (flushAtPublish) {
-                      yield* Effect.scoped(
-                        Effect.flatMap(fileSystem.open(from, { flag: "r" }), (file) => file.sync),
-                      );
-                    }
                     yield* fileSystem.link(from, to).pipe(
                       Effect.catchIf(
                         (cause) =>
@@ -2544,9 +2562,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                     );
                   });
                   if (directory !== "pack") {
-                    yield* Effect.forEach(names.filter(isLooseObject), linkObject, {
-                      discard: true,
-                    });
+                    yield* Effect.forEach(
+                      names.filter(isLooseObject),
+                      (name) => Effect.andThen(flushObject(name), linkObject(name)),
+                      { discard: true },
+                    );
                     return;
                   }
                   const files = new Set(names);
@@ -2554,17 +2574,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                     if (!/^pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.pack$/.test(name)) continue;
                     const base = name.slice(0, -5);
                     if (!files.has(`${base}.idx`)) continue;
+                    const group = [".keep", ".promisor", ".rev", ".idx", ".pack"]
+                      .map((extension) => `${base}${extension}`)
+                      .filter((file) => files.has(file));
+                    yield* Effect.forEach(group, flushObject, { discard: true });
                     // Link metadata before the pack so an I/O error cannot strand a
                     // large unindexed pack. Defer cancellation across this short group
                     // of links. Never roll back shared links: a concurrent writer may
                     // already depend on them. Ref publication still happens last.
-                    yield* Effect.forEach(
-                      [".keep", ".promisor", ".rev", ".idx", ".pack"]
-                        .map((extension) => `${base}${extension}`)
-                        .filter((file) => files.has(file)),
-                      linkObject,
-                      { discard: true },
-                    ).pipe(Effect.uninterruptible);
+                    yield* Effect.forEach(group, linkObject, { discard: true }).pipe(
+                      Effect.uninterruptible,
+                    );
                   }
                 }),
               { concurrency: 16, discard: true },
