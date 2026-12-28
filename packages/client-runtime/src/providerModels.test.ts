@@ -2,10 +2,12 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { applyServerSettingsPatch, resolveModelPreferences } from "@t3tools/shared/serverSettings";
+import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   bulkHideModels,
+  describeModelCapabilities,
   foldProviderModels,
   forgetModelPatch,
   hideModelsPatch,
@@ -23,6 +25,27 @@ const model = (slug: string, isCustom = false): ServerProviderModel => ({
 });
 
 describe("provider models", () => {
+  it("labels Fast support as a model capability rather than an active setting", () => {
+    const modelWithFastTier: ServerProviderModel = {
+      ...model("gpt-fast"),
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "serviceTier",
+            label: "Service tier",
+            type: "select",
+            currentValue: "standard",
+            options: [
+              { id: "standard", label: "Standard" },
+              { id: "fast", label: "Fast" },
+            ],
+          },
+        ],
+      },
+    };
+    expect(describeModelCapabilities(modelWithFastTier, false, mSource)).toEqual(["Supports Fast"]);
+  });
+
   it("moves a model only within its group and saves the whole order", () => {
     const { rows } = listProviderModels(
       {

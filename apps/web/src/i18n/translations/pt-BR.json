@@ -9501,7 +9501,7 @@
   "b21d1ed2a7aa12bc": "Editar comando",
   "45f3da96abae2650": "Mostrar em Uso",
   "2d149ec13dd81b6d": ["Este provedor usa", " ", { "t": "code", "i": 1, "c": { "i": 2, "v": "v" } }, ", que esta versão do T3 Code não inclui. As configurações dele são mantidas."],
-  "7a011c17a2c1423b": "Modo rápido",
+  "732ff2d005d98e02": "Supports Fast",
   "5d6fbee1bb17357c": "Sem raciocínio",
   "e636ebfc847ff8c6": "Esse modelo já é integrado.",
   "d6494eca8dfe4e45": ["Os IDs de modelo devem ter no máximo ", ["max"], " caracteres."],

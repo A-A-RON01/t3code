@@ -10213,7 +10213,7 @@
   "b21d1ed2a7aa12bc": "Edytuj polecenie",
   "45f3da96abae2650": "Pokaż w sekcji Użycie",
   "2d149ec13dd81b6d": ["Ten dostawca używa ", { "t": "code", "i": 1, "c": { "i": 2, "v": "v" } }, ", którego ta wersja T3 Code nie zawiera. Jego ustawienia zostają zachowane."],
-  "7a011c17a2c1423b": "Tryb szybki",
+  "732ff2d005d98e02": "Supports Fast",
   "5d6fbee1bb17357c": "Bez rozumowania",
   "e636ebfc847ff8c6": "Ten model jest już wbudowany.",
   "d6494eca8dfe4e45": ["Identyfikator modelu może mieć maksymalnie ", ["max"], " znaków."],
