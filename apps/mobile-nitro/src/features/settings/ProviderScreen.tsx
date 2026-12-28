@@ -1,5 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  CHATGPT_SWITCH_BACK,
+  chatGptSwitchBack,
+  chatGptSwitchBackPrompt,
+  CODEX_CLI_SWITCH,
+  codexCliSwitch,
+  codexCliSwitchPrompt,
+} from "@t3tools/client-runtime/codex-cli-switch";
+import {
   canManageProviderAccount,
   classifyProviderEnvironmentAccess,
   describeProviderInstance,
@@ -9,7 +17,6 @@ import {
   readCodexSetupMode,
   resolveRemoteOperateAccess,
   selectedProjectIds,
-  withCodexSetupMode,
   withProviderAccentColor,
   withProviderEnabled,
 } from "@t3tools/client-runtime/provider-instance-settings";
@@ -35,7 +42,10 @@ import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/prov
 import type { ProviderSecretSetting } from "@t3tools/client-runtime/provider-secret-forms";
 import { groupIconColorLabels } from "@t3tools/client-runtime/thread-group-editor";
 import { ProjectIconColor } from "@t3tools/contracts/project";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
 import { PROJECT_ICON_COLORS } from "@t3tools/shared/mobileTheme";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
@@ -274,6 +284,25 @@ function ProviderDetail(props: {
   const openSecret = ({ id }: ProviderSecretSetting) =>
     navigation.push("ProviderSecret", { environmentId, instanceId, settingId: id });
   const managedCodex = row.driver === "codex" && readCodexSetupMode(instance.config) === "managed";
+  const switchInput = {
+    instanceId,
+    instance,
+    provider,
+    policy: environment.serverConfig.managedPolicy,
+  };
+  const cliSwitch = codexCliSwitch(switchInput);
+  const switchBack = chatGptSwitchBack(switchInput);
+  const confirmSwitch = async (
+    next: ProviderInstanceConfig,
+    prompt: ReturnType<typeof codexCliSwitchPrompt>,
+  ) => {
+    const confirmed = await confirm({
+      title: prompt.question,
+      message: prompt.consequence,
+      confirmText: prompt.confirm,
+    });
+    if (confirmed) await saveNow(next);
+  };
 
   const confirmRemoval = async () => {
     const { question, consequence } = providerInstanceRemovalPrompt(row, m);
@@ -372,6 +401,38 @@ function ProviderDetail(props: {
         />
       ) : null}
     </GroupedSection>,
+    cliSwitch === null ? null : (
+      <GroupedSection
+        key="codex-cli-switch"
+        separated
+        {...footerOf(
+          m(CODEX_CLI_SWITCH.reason),
+          cliSwitch.kind === "updateServer" ? m(CODEX_CLI_SWITCH.updateServer) : undefined,
+        )}
+      >
+        <StatusRow mark={<ProviderStatusDot tone="warning" />} title={m(CODEX_CLI_SWITCH.title)} />
+        {cliSwitch.kind === "ready" ? (
+          <ActionRow
+            icon="terminal"
+            title={m(CODEX_CLI_SWITCH.action)}
+            disabled={disabled}
+            onPress={() =>
+              void confirmSwitch(
+                cliSwitch.next,
+                codexCliSwitchPrompt(
+                  {
+                    name,
+                    environment: environment.label,
+                    email: provider?.auth.email?.trim(),
+                  },
+                  m,
+                ),
+              )
+            }
+          />
+        ) : null}
+      </GroupedSection>
+    ),
     provider ? (
       <ProviderVersionSection
         key="version"
@@ -391,6 +452,20 @@ function ProviderDetail(props: {
       />
     ) : signInKey === null ? null : (
       <ProviderSignInKeySection key="account" signInKey={signInKey} />
+    ),
+    switchBack === null ? null : (
+      <GroupedSection
+        key="chatgpt-switch-back"
+        title={m(CHATGPT_SWITCH_BACK.title)}
+        footer={m(CHATGPT_SWITCH_BACK.reason)}
+      >
+        <ActionRow
+          icon="arrow.uturn.backward"
+          title={m(CHATGPT_SWITCH_BACK.action)}
+          disabled={disabled}
+          onPress={() => void confirmSwitch(switchBack, chatGptSwitchBackPrompt(name, m))}
+        />
+      </GroupedSection>
     ),
     <ProviderUsageAccess
       key="usage-access"
@@ -414,35 +489,16 @@ function ProviderDetail(props: {
         />
       </GroupedSection>
     ) : null,
-    managedCodex ? null : (
-      <ProviderProgramSection
-        key="program"
-        environment={environment}
-        provider={provider}
-        config={instance.config}
-        enabled={enablement.enabled}
-        locked={locked}
-      />
-    ),
+    <ProviderProgramSection
+      key="program"
+      environment={environment}
+      provider={provider}
+      config={instance.config}
+      enabled={enablement.enabled}
+      locked={locked}
+    />,
     ...(managedCodex
-      ? [
-          <ProviderProgramSection
-            key="runtime"
-            environment={environment}
-            provider={provider}
-            config={instance.config}
-            enabled={enablement.enabled}
-            locked={locked}
-            footer={m(msg("Use the existing CLI to set its path and home folder yourself."))}
-          >
-            <ActionRow
-              icon="terminal"
-              title={m(msg("Use existing CLI"))}
-              disabled={disabled}
-              onPress={() => void saveNow(withCodexSetupMode(instance, "existing"))}
-            />
-          </ProviderProgramSection>,
-        ]
+      ? []
       : description.definition === undefined
         ? [
             <GroupedSection
