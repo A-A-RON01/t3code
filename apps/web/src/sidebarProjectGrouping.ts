@@ -329,8 +329,10 @@ export function buildSidebarProjectPickerEntries(input: {
 
     return [{ group, targetProject, isPreferred }];
   });
-  // The current project leads, even ahead of pinned projects.
+  // The current project leads the unpinned rows, but pinned rows keep their saved order.
   const preferred = entries.find((entry) => entry.isPreferred);
-  if (!preferred) return entries;
-  return [preferred, ...entries.filter((entry) => entry !== preferred)];
+  if (!preferred || preferred.group.pinned) return entries;
+  const pinned = entries.filter((entry) => entry.group.pinned);
+  const unpinned = entries.filter((entry) => !entry.group.pinned && entry !== preferred);
+  return [...pinned, preferred, ...unpinned];
 }

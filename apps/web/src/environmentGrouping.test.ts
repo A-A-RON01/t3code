@@ -250,4 +250,56 @@ describe("environment grouping", () => {
       id: fallbackPrimary.id,
     });
   });
+
+  it("keeps pinned project shortcuts stable while letting an unpinned current project lead its rows", () => {
+    const makeNamedProject = (id: string, title: string, pinned = false) =>
+      makeProject({
+        id: ProjectId.make(id),
+        title,
+        workspaceRoot: `/tmp/${id}`,
+        ...(pinned ? { pinnedAt: "2026-01-01T00:00:00.000Z" } : {}),
+      });
+    const makePickerEntries = (projects: Project[], preferred: Project | null) =>
+      buildSidebarProjectPickerEntries({
+        groups: buildSidebarProjectSnapshots({
+          projects,
+          settings: defaultGroupingSettings,
+          primaryEnvironmentId,
+          resolveEnvironmentLabel: () => null,
+        }),
+        preferredProjectRef: preferred
+          ? { environmentId: preferred.environmentId, projectId: preferred.id }
+          : null,
+      });
+    const orderFor = (entries: ReturnType<typeof makePickerEntries>) =>
+      entries.map((entry) => entry.targetProject.id);
+
+    const pinnedA = makeNamedProject("pinned-a", "A", true);
+    const pinnedB = makeNamedProject("pinned-b", "B", true);
+    const pinnedC = makeNamedProject("pinned-c", "C", true);
+    const pinnedProjects = [pinnedA, pinnedB, pinnedC];
+
+    expect(orderFor(makePickerEntries(pinnedProjects, pinnedC))).toEqual([
+      pinnedA.id,
+      pinnedB.id,
+      pinnedC.id,
+    ]);
+    expect(orderFor(makePickerEntries(pinnedProjects, null))).toEqual([
+      pinnedA.id,
+      pinnedB.id,
+      pinnedC.id,
+    ]);
+
+    const unpinnedB = makeNamedProject("unpinned-b", "B");
+    const unpinnedC = makeNamedProject("unpinned-c", "C");
+    expect(orderFor(makePickerEntries([pinnedA, unpinnedB, unpinnedC], unpinnedC))).toEqual([
+      pinnedA.id,
+      unpinnedC.id,
+      unpinnedB.id,
+    ]);
+    expect(orderFor(makePickerEntries([unpinnedB, unpinnedC], unpinnedC))).toEqual([
+      unpinnedC.id,
+      unpinnedB.id,
+    ]);
+  });
 });
